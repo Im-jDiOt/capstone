@@ -47,6 +47,26 @@ EgoPER/
 
 ## Launch the benchmark when the inputs arrive
 
+### Astrago quick start
+
+For a checkout at `/data/local/datasets/capstone`, with the RGB videos and the downloaded pinned model at their existing NFS paths:
+
+```bash
+cd /data/local/datasets/capstone
+git pull --ff-only
+python3 zeprom_reproduction/run_astrago.py --check
+python3 zeprom_reproduction/run_astrago.py --background
+tail -f runs/astrago_v1/run.log
+```
+
+Install FFmpeg (`apt-get install -y ffmpeg`) and a Qwen3.5-compatible vLLM (`python3 -m pip install vllm`) if those tools are missing. `--check` verifies the original annotation, 188 video paths, local model files, and required tools before any inference. The original `annotation.json` must be available inside `/data/local/datasets/egoper`; `--annotation` can override that location. If using the I3D-based frame-length audit, place `data_audit.json` in the same dataset directory, or pass `--feature-audit`. Otherwise, v1 scoring uses the annotated timestamp length, which may differ from the original evaluation.
+
+The launcher starts a local vLLM API, saves stage 1 and stage 2 outputs, shuts down its own API after inference, and evaluates the full 188-video run. Re-running the same command resumes completed work with the same saved settings. A two-video pilot is available with `--limit 2`; it does not emit full-test scores. The output directory is `runs/astrago_v1/`, with `metrics_v1.json` after completion, `predictions/` for raw and parsed per-video outputs, and `vllm.log` for server diagnostics. The background process persists when exiting a terminal as long as the Astrago workload itself remains running.
+
+This path implements the original-annotation EgoPER-v1 experiment. The refined EgoPER-v2 F1 requires the separate refined labels and step list described below. Server startup/inference have not yet been verified on Astrago. Recent vLLM builds support the explicit token-ID logprob parameter used to retrieve the first-token prefixes for the binary decision.
+
+### Manual configuration
+
 Run inference on the Linux GPU machine with Python 3.10+, FFmpeg and a vLLM version supporting Qwen3.5 and structured output. Point `--allowed-local-media-path` to a directory containing the dataset and run output clips. The server and inference script need to share the filesystem. Keep the endpoint local to the machine and save package versions, model revision and server launch settings with the final run. The following launch is a starting configuration to validate in the pilot, rather than an observed working deployment:
 
 ```bash

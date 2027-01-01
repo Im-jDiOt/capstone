@@ -5,6 +5,7 @@ import json
 import math
 import os
 import subprocess
+import urllib.error
 import urllib.request
 from pathlib import Path
 
@@ -68,10 +69,11 @@ ERROR_SCHEMA = object_schema({"execution_check": {"type": "string"}, "has_error"
 
 
 class VLLM:
-    def __init__(self, url, model, timeout):
+    def __init__(self, url, model, timeout, boolean_token_ids=None):
         self.url = url.rstrip("/") + "/chat/completions"
         self.model = model
         self.timeout = timeout
+        self.boolean_token_ids = boolean_token_ids
 
     def call(self, video, prompt, structured, max_tokens, logprobs=False):
         request = {
@@ -87,11 +89,27 @@ class VLLM:
         }
         if logprobs:
             request.update({"logprobs": True, "top_logprobs": 20})
+            if self.boolean_token_ids:
+                request["logprob_token_ids"] = self.boolean_token_ids
         value = urllib.request.Request(self.url, data=json.dumps(request).encode(),
                                        headers={"Content-Type": "application/json",
                                                 "Authorization": "Bearer " + os.getenv("VLLM_API_KEY", "EMPTY")})
-        with urllib.request.urlopen(value, timeout=self.timeout) as response:
-            return json.load(response)["choices"][0]
+        try:
+            with urllib.request.urlopen(value, timeout=self.timeout) as response:
+                return json.load(response)["choices"][0]
+        except urllib.error.HTTPError as error:
+            # Preserve the server's diagnostic instead of counting infrastructure failures as model failures.
+            detail = error.read().decode("utf-8", errors="replace")
+            raise RuntimeError(f"vLLM HTTP {error.code}: {detail[:2000]}") from error
+
+
+def boolean_prefix_token_ids(tokenizer_dir):
+    vocab = read_json(Path(tokenizer_dir) / "tokenizer.json")["model"]["vocab"]
+    prefixes = {word[:index] for word in ("True", "False") for index in range(1, len(word) + 1)}
+    token_ids = sorted(token_id for text, token_id in vocab.items() if text in prefixes)
+    if not token_ids:
+        raise ValueError("No boolean prefix tokens found in the model tokenizer")
+    return token_ids
 
 
 def parse_json(choice):
@@ -145,15 +163,19 @@ def boolean_probability(choice):
         alternatives[first["token"]] = first["logprob"]
     except (KeyError, IndexError, TypeError) as error:
         raise InvalidOutput("Missing boolean logprobs") from error
-    probability = {"true": 0.0, "false": 0.0}
+    probabilities = {"true": [], "false": []}
     for token, logprob in alternatives.items():
         prefix = token.strip().casefold()
-        for word in probability:
+        for word in probabilities:
             if prefix and word.startswith(prefix):
-                probability[word] += math.exp(logprob)
-    if min(probability.values()) <= 0:
+                if isinstance(logprob, (int, float)) and math.isfinite(logprob):
+                    probabilities[word].append(logprob)
+    if not all(probabilities.values()):
         raise InvalidOutput("Boolean alternatives absent from returned token probabilities")
-    return probability["true"] / sum(probability.values())
+    maximum = max(max(values) for values in probabilities.values())
+    mass = {word: sum(math.exp(value - maximum) for value in values)
+            for word, values in probabilities.items()}
+    return mass["true"] / sum(mass.values())
 
 
 def duration_of(path):
@@ -184,6 +206,7 @@ def run_video(row, out, client, args):
     if stage1_path.exists():
         stage1 = read_json(stage1_path)
     else:
+        print(f"  {row['video_id']}: Stage 1 ({duration:.0f}s)", flush=True)
         stage1 = client.call(video, segmentation_prompt(steps), {"json": segmentation_schema(steps)},
                              args.stage1_tokens)
         write_json(stage1_path, stage1)
@@ -198,6 +221,7 @@ def run_video(row, out, client, args):
     prompt = error_prompt(steps)
     detections = []
     failures = []
+    print(f"  {row['video_id']}: Stage 2 ({len(segments)} segments)", flush=True)
     for index, segment in enumerate(segments):
         checkpoint = out / f"segment_{index:04d}.json"
         if checkpoint.exists():
@@ -224,6 +248,8 @@ def run_video(row, out, client, args):
             failures.append(index)
         write_json(checkpoint, detection)
         detections.append(detection)
+        if (index + 1) % 10 == 0 or index + 1 == len(segments):
+            print(f"    {index + 1}/{len(segments)} segments, {len(failures)} failed", flush=True)
     clip.unlink(missing_ok=True)
     result = {**base, "status": "stage2_failed" if failures else "ok", "failed_segments": failures,
               "segments": detections}
@@ -237,6 +263,7 @@ def main():
     parser.add_argument("--output", required=True)
     parser.add_argument("--base-url", default="http://127.0.0.1:8000/v1")
     parser.add_argument("--model", default=MODEL)
+    parser.add_argument("--tokenizer-dir", help="Local Qwen tokenizer for explicit boolean-prefix logprob retrieval")
     parser.add_argument("--stage1-tokens", type=int, default=8192)
     parser.add_argument("--stage2-tokens", type=int, default=512)
     parser.add_argument("--boundary-tolerance", type=float, default=2.0)
@@ -245,15 +272,16 @@ def main():
     args = parser.parse_args()
     manifest = read_json(args.manifest)
     output = Path(args.output).resolve()
+    prefix_ids = boolean_prefix_token_ids(args.tokenizer_dir) if args.tokenizer_dir else None
     config = {"model": args.model, "stage1_tokens": args.stage1_tokens, "stage2_tokens": args.stage2_tokens,
               "boundary_tolerance": args.boundary_tolerance, "fps": 1, "margin_sec": 2,
               "annotation_version": manifest.get("annotation_version", "v1"),
-              "videos": manifest["videos"]}
+              "videos": manifest["videos"], "boolean_prefix_token_ids": prefix_ids}
     config_file = output / "run_config.json"
     if config_file.exists() and read_json(config_file) != config:
         raise ValueError("Run settings changed; choose a new output directory")
     write_json(config_file, config)
-    client = VLLM(args.base_url, args.model, args.timeout)
+    client = VLLM(args.base_url, args.model, args.timeout, prefix_ids)
     rows = manifest["videos"][:args.limit]
     for index, row in enumerate(rows, 1):
         result = run_video(row, output / row["video_id"], client, args)
