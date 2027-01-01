@@ -105,6 +105,19 @@ def dependency_check():
         missing.append("numpy")
     if missing:
         raise RuntimeError(f"Missing tools: {', '.join(missing)}. Install vllm/numpy with pip and FFmpeg with apt-get.")
+    import torch
+    cuda_available = torch.cuda.is_available()
+    print(f"PyTorch: {torch.__version__}; CUDA build: {torch.version.cuda}; "
+          f"CUDA available: {cuda_available}; visible GPUs: {torch.cuda.device_count()}", flush=True)
+    if not cuda_available:
+        raise RuntimeError("CUDA is unavailable in this workload. Check Astrago GPU allocation and the CUDA-enabled PyTorch installation before launching vLLM.")
+    for index in range(torch.cuda.device_count()):
+        properties = torch.cuda.get_device_properties(index)
+        print(f"GPU {index}: {properties.name} ({properties.total_memory / 2**30:.1f} GiB)", flush=True)
+    try:
+        import vllm._C  # noqa: F401 - verify the compiled CUDA extension is loadable
+    except (ImportError, OSError) as error:
+        raise RuntimeError(f"vLLM {importlib.metadata.version('vllm')} CUDA extension failed to load: {error}") from error
 
 
 def server_command(args):
