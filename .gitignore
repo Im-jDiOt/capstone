@@ -1,0 +1,37 @@
+# Python environments and caches
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.venv/
+venv/
+
+# Local configuration and credentials
+.env
+.env.*
+!.env.example
+
+# Datasets, model weights, and generated experiment outputs
+data/
+datasets/
+EgoPER/
+egoper/
+egoper_test_download/
+runs/
+checkpoints/
+models/
+*.mp4
+*.mov
+*.avi
+*.mkv
+*.npy
+*.npz
+*.pt
+*.pth
+*.safetensors
+*.zip
+*.tar
+*.tar.gz
+*.zip.tmp
+zeprom_reproduction/data_audit.json
+manifest_v*.json
+metrics_v*.json
