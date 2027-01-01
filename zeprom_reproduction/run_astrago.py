@@ -123,6 +123,10 @@ def wait_server(process, port, log_path):
     deadline = time.monotonic() + 900
     while time.monotonic() < deadline:
         if process.poll() is not None:
+            with log_path.open("rb") as stream:
+                stream.seek(max(0, log_path.stat().st_size - 32768))
+                detail = stream.read().decode("utf-8", errors="replace")
+            print("Last vLLM startup log lines:\n" + "\n".join(detail.splitlines()[-60:]), flush=True)
             raise RuntimeError(f"vLLM exited ({process.returncode}); see {log_path}")
         try:
             with urllib.request.urlopen(f"http://127.0.0.1:{port}/v1/models", timeout=5) as response:
@@ -158,7 +162,9 @@ def run(args, annotation, manifest, audit):
                 "annotation_sha256": hashlib.sha256(annotation.read_bytes()).hexdigest()}
     settings_file = output / "experiment_config.json"
     if settings_file.exists() and read_json(settings_file) != settings:
-        raise ValueError("Inference settings changed. Use a new --output folder or restore the original settings.")
+        if any(results.glob("*/stage1.json")) or any(results.glob("*/result.json")):
+            raise ValueError("Inference settings changed. Use a new --output folder or restore the original settings.")
+        print("Updating launch settings because no video predictions have been saved yet.", flush=True)
     write_json(settings_file, settings)
     rows = read_json(manifest)["videos"]
     selected = rows[:args.limit]

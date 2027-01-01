@@ -5,6 +5,7 @@ import json
 import math
 import os
 import subprocess
+import time
 import urllib.error
 import urllib.request
 from pathlib import Path
@@ -186,6 +187,12 @@ def duration_of(path):
     return duration
 
 
+def format_duration(seconds):
+    hours, remainder = divmod(max(0, round(seconds)), 3600)
+    minutes, seconds = divmod(remainder, 60)
+    return f"{hours}h {minutes:02d}m {seconds:02d}s"
+
+
 def make_clip(video, start, end, output):
     subprocess.run(["ffmpeg", "-y", "-v", "error", "-ss", str(start), "-i", str(video),
                     "-t", str(end - start), "-map", "0:v:0", "-an", "-c:v", "libx264", "-crf", "18",
@@ -221,6 +228,8 @@ def run_video(row, out, client, args):
     prompt = error_prompt(steps)
     detections = []
     failures = []
+    stage2_start = time.monotonic()
+    new_segments = 0
     print(f"  {row['video_id']}: Stage 2 ({len(segments)} segments)", flush=True)
     for index, segment in enumerate(segments):
         checkpoint = out / f"segment_{index:04d}.json"
@@ -248,8 +257,13 @@ def run_video(row, out, client, args):
             failures.append(index)
         write_json(checkpoint, detection)
         detections.append(detection)
+        new_segments += 1
         if (index + 1) % 10 == 0 or index + 1 == len(segments):
-            print(f"    {index + 1}/{len(segments)} segments, {len(failures)} failed", flush=True)
+            remaining = sum(not (out / f"segment_{j:04d}.json").is_file()
+                            for j in range(index + 1, len(segments)))
+            eta = (time.monotonic() - stage2_start) / new_segments * remaining
+            print(f"    {index + 1}/{len(segments)} segments, {len(failures)} failed | "
+                  f"segment ETA {format_duration(eta)}", flush=True)
     clip.unlink(missing_ok=True)
     result = {**base, "status": "stage2_failed" if failures else "ok", "failed_segments": failures,
               "segments": detections}
@@ -283,9 +297,36 @@ def main():
     write_json(config_file, config)
     client = VLLM(args.base_url, args.model, args.timeout, prefix_ids)
     rows = manifest["videos"][:args.limit]
-    for index, row in enumerate(rows, 1):
-        result = run_video(row, output / row["video_id"], client, args)
-        print(f"[{index}/{len(rows)}] {row['video_id']} {result['status']}", flush=True)
+    remaining = 0
+    timed = 0
+    total_seconds = 0.0
+    for row in rows:
+        path = output / row["video_id"] / "result.json"
+        if not path.exists():
+            remaining += 1
+            continue
+        elapsed = read_json(path).get("processing_seconds")
+        if isinstance(elapsed, (int, float)) and elapsed > 0:
+            timed += 1
+            total_seconds += elapsed
+    print(f"Starting with {len(rows) - remaining}/{len(rows)} completed videos", flush=True)
+    for row in rows:
+        directory = output / row["video_id"]
+        result_path = directory / "result.json"
+        if result_path.exists():
+            continue
+        start = time.monotonic()
+        result = run_video(row, directory, client, args)
+        elapsed = time.monotonic() - start
+        result["processing_seconds"] = elapsed
+        write_json(result_path, result)
+        remaining -= 1
+        timed += 1
+        total_seconds += elapsed
+        eta = total_seconds / timed * remaining
+        print(f"[{len(rows) - remaining}/{len(rows)}] {row['video_id']} {result['status']} | "
+              f"video time {format_duration(elapsed)} | ETA {format_duration(eta)} "
+              f"(based on {timed} completed videos)", flush=True)
 
 
 if __name__ == "__main__":
