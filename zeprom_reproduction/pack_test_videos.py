@@ -44,9 +44,9 @@ def plan_archives(video_dir, ids_file, max_mib):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--video-dir", required=True, help="EgoPER raw RGB video directory")
-    parser.add_argument("--ids", required=True, help="test_video_ids.txt")
-    parser.add_argument("--out", required=True, help="New output directory visible in Astrago")
+    parser.add_argument("--video-dir", default="/data/local/datasets/egoper/raw_videos/trim_videos", help="EgoPER raw RGB video directory")
+    parser.add_argument("--ids", default=str(Path(__file__).resolve().parent / "test_splits" / "test_video_ids.txt"), help="test_video_ids.txt")
+    parser.add_argument("--out", default="/data/local/datasets/egoper/egoper_test_download", help="New output directory visible in Astrago")
     parser.add_argument("--max-mib", type=int, default=512, help="Maximum size of each ZIP in MiB")
     parser.add_argument("--dry-run", action="store_true", help="Show exact source size and archive count without writing")
     args = parser.parse_args()
