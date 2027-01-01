@@ -15,6 +15,7 @@ data/
 datasets/
 EgoPER/
 egoper/
+egoper_test_rgb/
 egoper_test_download/
 runs/
 checkpoints/
