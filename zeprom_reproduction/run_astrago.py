@@ -79,7 +79,8 @@ def prepare_run(args):
     write_json(manifest_file, manifest)
     audit = Path(args.feature_audit).resolve(strict=True) if args.feature_audit else None
     if not audit:
-        candidates = [dataset / "data_audit.json", HERE / "data_audit.json"]
+        candidates = [dataset / "data_audit.json", HERE / "data_audit.json",
+                      HERE / "test_splits" / "i3d_frame_lengths.json"]
         audit = next((candidate for candidate in candidates if candidate.is_file()), None)
     if audit:
         lengths = read_json(audit)["feature_frame_lengths"]
