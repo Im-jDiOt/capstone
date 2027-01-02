@@ -19,11 +19,11 @@ Record the valid-output rate, total inference completion rate, IDs of failures, 
 ## Current data and environment
 
 - Local `Downloads/annotation.json` and `EgoPER.zip` contain the same original annotations and 389 I3D feature arrays. See `data_audit.json` for verified counts, task step lists, and all feature lengths.
-- RGB videos are missing locally. The test split was subsequently recovered from the EgoPER author's ESTANet repository and all 188 IDs were verified against our annotations. See `test_splits/SOURCE.md`. The I3D arrays cannot replace the visual input of Qwen3.5. The original labels also do not include GTG2Vid's refined v2 step labels.
+- All 188 official EgoPER test RGB videos are available locally in `egoper_test_rgb/trim_videos/`. The 28 ZIP archives and extracted files passed CRC verification and the IDs match the recovered official split exactly. See `test_splits/SOURCE.md`. The original labels still require GTG2Vid's separate refined v2 step labels for the v2 experiment.
 - The author's [ZeProM repository](https://github.com/serdarozsoy/ZeProM) currently contains only its README. The implementation here follows the published method; exact reproduction of the original settings remains pending.
-- Locally available: Windows, RTX 5070 Ti Laptop (12 GB), Python, and NumPy. The existing `ai` conda environment has CUDA-enabled PyTorch and Transformers but no cached Qwen3.5-4B weights, FFmpeg, vLLM or WSL distribution was found. The AI environment is sufficient for CPU evaluation. For paper-style vLLM inference, use the school's Linux GPU environment (Astrago); no GPU job has been submitted.
+- Locally available: Windows, RTX 5070 Ti Laptop (12 GB), CUDA-enabled PyTorch and Transformers in the `ai` conda environment. The local launcher uses PyAV, bundled FFmpeg, Transformers, and XGrammar to share the same two-stage inference and scoring code as the Linux vLLM launcher. The school Astrago workload requires a functioning GPU assignment before starting its run.
 
-Local checks passed: `python -B smoke_test.py` (four regression tests with synthetic inference outputs), rasterization of all 389 annotated videos using their actual I3D lengths, and agreement of exact AUC/AP with scikit-learn on 20 randomized tied-score examples. No actual model predictions or benchmark scores have been produced yet.
+Local checks passed: `python -B smoke_test.py` (four regression tests with synthetic inference outputs), rasterization of all 389 annotated videos using their actual I3D lengths, and agreement of exact AUC/AP with scikit-learn on 20 randomized tied-score examples. The local full-test metrics are written after all 188 video inference records exist.
 
 ## Inputs required from the EgoPER dataset maintainer
 
@@ -45,7 +45,33 @@ EgoPER/
   action2idx.json
 ```
 
-## Launch the benchmark when the inputs arrive
+## Launch the benchmark
+
+### Windows local GPU
+
+The local launcher verifies the pinned model shard hashes, all 188 RGB inputs and original annotation. Install the supplementary dependencies in the selected CUDA-enabled Python environment, or install them in a project-local target directory and set `PYTHONPATH` as below.
+
+```powershell
+conda activate ai
+python -m pip install --target .venv_local_deps --no-deps av==17.1.0 imageio-ffmpeg==0.8.2 xgrammar==0.2.9 bitsandbytes==0.51.0 apache-tvm-ffi==0.1.16 pydantic==2.14.4 pydantic-core==2.50.5 annotated-types==0.8.0 typing-inspection==0.4.5
+$env:PYTHONPATH = Join-Path (Get-Location) '.venv_local_deps'
+python -u zeprom_reproduction/run_local.py
+```
+
+The launcher tries BF16 first using a high-token video selected by metadata, then 8-bit or 4-bit NF4 if GPU memory is insufficient. The selected precision is fixed for the entire run and recorded in `runs/local_v1/experiment_config.json`. The local benchmark preserves the shared prompts, JSON output schemas, one-fps sampling request, two-second context margin, raw boolean-token confidence and all-video failure policies. Transformers, the PyAV decoder and any quantization are implementation differences from the paper's vLLM/GPU environment. `--limit 2` performs a pilot; the default evaluates all 188. Raw outputs and the final metrics are written under `runs/local_v1/` and interrupted runs can resume with the same configuration.
+
+The RTX 5070 Ti 12 GB run uses the following optional, locally tested faster Gated DeltaNet prefill and INT8 settings. Windows CUDA SDPA uses explicit KV-head expansion to select its memory-efficient kernel, while autoregressive Gated DeltaNet updates use the reference PyTorch implementation. The default `--memory-fraction 0.75` limits the CUDA allocator's memory usage.
+
+```powershell
+python -m pip install --target .venv_local_deps --no-deps triton-windows==3.6.0.post26 flash-linear-attention==0.6.2 fla-core==0.6.2 einops==0.8.2
+$env:PYTHONPATH = Join-Path (Get-Location) '.venv_local_deps'
+$env:CUDA_PATH = Join-Path $env:PYTHONPATH 'triton\backends\nvidia'
+$env:CC = Join-Path $env:PYTHONPATH 'triton\runtime\tcc\tcc.exe'
+$env:TRITON_CACHE_DIR = Join-Path (Get-Location) 'runs\local_v1\triton_cache'
+python -u zeprom_reproduction/run_local.py --precision int8 --gdn-backend fla-prefill --memory-fraction 0.75
+```
+
+These parameters must be kept when resuming this run. The kernel and quantization choices are recorded separately from the paper-style Astrago run.
 
 ### Astrago quick start
 

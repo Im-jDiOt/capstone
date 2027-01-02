@@ -199,7 +199,7 @@ def make_clip(video, start, end, output):
                     "-preset", "veryfast", str(output)], check=True)
 
 
-def run_video(row, out, client, args):
+def run_video(row, out, client, args, *, duration_reader=duration_of, clip_writer=make_clip):
     out.mkdir(parents=True, exist_ok=True)
     target = out / "result.json"
     if target.exists():
@@ -207,7 +207,7 @@ def run_video(row, out, client, args):
 
     stage1_path = out / "stage1.json"
     video = Path(row["path"])
-    duration = duration_of(video)
+    duration = duration_reader(video)
     steps = row["steps"]
     base = {"task": row["task"], "video_id": row["video_id"], "duration": duration}
     if stage1_path.exists():
@@ -238,7 +238,7 @@ def run_video(row, out, client, args):
             if detections[-1].get("status") == "stage2_failed":
                 failures.append(index)
             continue
-        make_clip(video, max(0, segment["start"] - 2), min(duration, segment["end"] + 2), clip)
+        clip_writer(video, max(0, segment["start"] - 2), min(duration, segment["end"] + 2), clip)
         explanation = client.call(clip, prompt + "\nReturn JSON, first explaining the evidence in 1–2 sentences, then deciding has_error and error_type.",
                                   {"json": ERROR_SCHEMA}, args.stage2_tokens)
         direct = client.call(clip, prompt + "\nDoes the clip contain a mistake? Answer only True or False.",
@@ -271,6 +271,41 @@ def run_video(row, out, client, args):
     return result
 
 
+def run_manifest(manifest, output, client, args, *, duration_reader=duration_of, clip_writer=make_clip):
+    rows = manifest["videos"][:args.limit]
+    remaining = 0
+    timed = 0
+    total_seconds = 0.0
+    for row in rows:
+        path = output / row["video_id"] / "result.json"
+        if not path.exists():
+            remaining += 1
+            continue
+        elapsed = read_json(path).get("processing_seconds")
+        if isinstance(elapsed, (int, float)) and elapsed > 0:
+            timed += 1
+            total_seconds += elapsed
+    print(f"Starting with {len(rows) - remaining}/{len(rows)} completed videos", flush=True)
+    for row in rows:
+        directory = output / row["video_id"]
+        result_path = directory / "result.json"
+        if result_path.exists():
+            continue
+        start = time.monotonic()
+        result = run_video(row, directory, client, args,
+                           duration_reader=duration_reader, clip_writer=clip_writer)
+        elapsed = time.monotonic() - start
+        result["processing_seconds"] = elapsed
+        write_json(result_path, result)
+        remaining -= 1
+        timed += 1
+        total_seconds += elapsed
+        eta = total_seconds / timed * remaining
+        print(f"[{len(rows) - remaining}/{len(rows)}] {row['video_id']} {result['status']} | "
+              f"video time {format_duration(elapsed)} | ETA {format_duration(eta)} "
+              f"(based on {timed} completed videos)", flush=True)
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--manifest", required=True)
@@ -296,37 +331,7 @@ def main():
         raise ValueError("Run settings changed; choose a new output directory")
     write_json(config_file, config)
     client = VLLM(args.base_url, args.model, args.timeout, prefix_ids)
-    rows = manifest["videos"][:args.limit]
-    remaining = 0
-    timed = 0
-    total_seconds = 0.0
-    for row in rows:
-        path = output / row["video_id"] / "result.json"
-        if not path.exists():
-            remaining += 1
-            continue
-        elapsed = read_json(path).get("processing_seconds")
-        if isinstance(elapsed, (int, float)) and elapsed > 0:
-            timed += 1
-            total_seconds += elapsed
-    print(f"Starting with {len(rows) - remaining}/{len(rows)} completed videos", flush=True)
-    for row in rows:
-        directory = output / row["video_id"]
-        result_path = directory / "result.json"
-        if result_path.exists():
-            continue
-        start = time.monotonic()
-        result = run_video(row, directory, client, args)
-        elapsed = time.monotonic() - start
-        result["processing_seconds"] = elapsed
-        write_json(result_path, result)
-        remaining -= 1
-        timed += 1
-        total_seconds += elapsed
-        eta = total_seconds / timed * remaining
-        print(f"[{len(rows) - remaining}/{len(rows)}] {row['video_id']} {result['status']} | "
-              f"video time {format_duration(elapsed)} | ETA {format_duration(eta)} "
-              f"(based on {timed} completed videos)", flush=True)
+    run_manifest(manifest, output, client, args)
 
 
 if __name__ == "__main__":
