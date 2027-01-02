@@ -115,11 +115,33 @@ def boolean_prefix_token_ids(tokenizer_dir):
 
 def parse_json(choice):
     if choice.get("finish_reason") != "stop":
-        raise InvalidOutput(f"Generation finish reason {choice.get('finish_reason')!r}")
+        raise InvalidOutput(choice.get("invalid_reason") or f"Generation finish reason {choice.get('finish_reason')!r}")
     try:
         return json.loads(choice["message"]["content"])
     except (KeyError, TypeError, json.JSONDecodeError) as error:
         raise InvalidOutput("Malformed JSON output") from error
+
+
+def validate_segment(item, duration, allowed, cursor, tolerance):
+    """Check one completed segment independently of any later generated segments."""
+    try:
+        start = float(item["start_time_sec"])
+        end = float(item["end_time_sec"])
+        step = item["matched_step"]
+        description = item["action_description"]
+    except (KeyError, TypeError, ValueError) as error:
+        raise InvalidOutput("Invalid segment fields") from error
+    if not all(map(math.isfinite, (start, end))) or end <= start or end <= cursor:
+        raise InvalidOutput("Repeated or non-increasing segment timestamp")
+    if abs(start - cursor) > tolerance or end > duration + tolerance:
+        raise InvalidOutput("Segment gap, overlap or out-of-range timestamp")
+    if step not in allowed or not isinstance(description, str):
+        raise InvalidOutput("Invalid matched step or description")
+    end = min(end, duration)
+    if end <= cursor:
+        raise InvalidOutput("Segment outside the video")
+    return {"start": cursor, "end": end, "step": step, "description": description,
+            "raw_start": start, "raw_end": item["end_time_sec"]}
 
 
 def validate_segmentation(choice, duration, steps, tolerance=2.0):
@@ -131,25 +153,9 @@ def validate_segmentation(choice, duration, steps, tolerance=2.0):
     segments = []
     cursor = 0.0
     for item in result["segments"]:
-        try:
-            start = float(item["start_time_sec"])
-            end = float(item["end_time_sec"])
-            step = item["matched_step"]
-            description = item["action_description"]
-        except (KeyError, TypeError, ValueError) as error:
-            raise InvalidOutput("Invalid segment fields") from error
-        if not all(map(math.isfinite, (start, end))) or end <= start or end <= cursor:
-            raise InvalidOutput("Repeated or non-increasing segment timestamp")
-        if abs(start - cursor) > tolerance or end > duration + tolerance:
-            raise InvalidOutput("Segment gap, overlap or out-of-range timestamp")
-        if step not in allowed or not isinstance(description, str):
-            raise InvalidOutput("Invalid matched step or description")
-        end = min(end, duration)
-        if end <= cursor:
-            raise InvalidOutput("Segment outside the video")
-        segments.append({"start": cursor, "end": end, "step": step, "description": description,
-                         "raw_start": start, "raw_end": item["end_time_sec"]})
-        cursor = end
+        segment = validate_segment(item, duration, allowed, cursor, tolerance)
+        segments.append(segment)
+        cursor = segment["end"]
     if abs(duration - cursor) > tolerance:
         raise InvalidOutput("Segmentation does not reach video end")
     segments[-1]["end"] = duration
@@ -217,6 +223,7 @@ def run_video(row, out, client, args, *, duration_reader=duration_of, clip_write
         stage1 = client.call(video, segmentation_prompt(steps), {"json": segmentation_schema(steps)},
                              args.stage1_tokens)
         write_json(stage1_path, stage1)
+        (out / "stage1_partial.json").unlink(missing_ok=True)
     try:
         segments = validate_segmentation(stage1, duration, steps, args.boundary_tolerance)
     except InvalidOutput as error:

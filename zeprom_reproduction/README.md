@@ -60,7 +60,7 @@ python -u zeprom_reproduction/run_local.py
 
 The launcher tries BF16 first using a high-token video selected by metadata, then 8-bit or 4-bit NF4 if GPU memory is insufficient. The selected precision is fixed for the entire run and recorded in `runs/local_v1/experiment_config.json`. The local benchmark preserves the shared prompts, JSON output schemas, one-fps sampling request, two-second context margin, raw boolean-token confidence and all-video failure policies. Transformers, the PyAV decoder and any quantization are implementation differences from the paper's vLLM/GPU environment. `--limit 2` performs a pilot; the default evaluates all 188. Raw outputs and the final metrics are written under `runs/local_v1/` and interrupted runs can resume with the same configuration.
 
-The RTX 5070 Ti 12 GB run uses the following optional, locally tested faster Gated DeltaNet prefill and INT8 settings. Windows CUDA SDPA uses explicit KV-head expansion to select its memory-efficient kernel, while autoregressive Gated DeltaNet updates use the reference PyTorch implementation. The default `--memory-fraction 0.75` limits the CUDA allocator's memory usage.
+The RTX 5070 Ti 12 GB run uses the following locally tested faster Gated DeltaNet prefill and NF4 settings. Windows CUDA SDPA uses explicit KV-head expansion to select its memory-efficient kernel, while autoregressive Gated DeltaNet updates use the reference PyTorch implementation. The default `--memory-fraction 0.75` limits the CUDA allocator's memory usage.
 
 ```powershell
 python -m pip install --target .venv_local_deps --no-deps triton-windows==3.6.0.post26 flash-linear-attention==0.6.2 fla-core==0.6.2 einops==0.8.2
@@ -68,10 +68,10 @@ $env:PYTHONPATH = Join-Path (Get-Location) '.venv_local_deps'
 $env:CUDA_PATH = Join-Path $env:PYTHONPATH 'triton\backends\nvidia'
 $env:CC = Join-Path $env:PYTHONPATH 'triton\runtime\tcc\tcc.exe'
 $env:TRITON_CACHE_DIR = Join-Path (Get-Location) 'runs\local_v1\triton_cache'
-python -u zeprom_reproduction/run_local.py --precision int8 --gdn-backend fla-prefill --memory-fraction 0.75
+python -u zeprom_reproduction/run_local.py --precision nf4 --gdn-backend fla-prefill --memory-fraction 0.75 --shortest-first
 ```
 
-These parameters must be kept when resuming this run. The kernel and quantization choices are recorded separately from the paper-style Astrago run.
+These parameters must be kept when resuming this run. The kernel and quantization choices are recorded separately from the paper-style Astrago run. A same-video 96-token benchmark (`--benchmark --benchmark-tokens 96 --output runs/local_v1_speed`) measured 4.12 output tokens/s for INT8 and 11.12 output tokens/s for NF4, with peak reservations of 8.03 and 5.53 GiB respectively. The faster NF4 run uses the same official checkpoint and the full 188-video manifest. It processes shorter videos first, reuses the identical vision features for both Stage 2 calls, and logs partial Stage 1 text every 128 tokens. Generation stops early only when a fully generated segment is already irreversibly invalid under the unchanged final segmentation validator. The 8192-token Stage 1 maximum is retained.
 
 ### Astrago quick start
 
